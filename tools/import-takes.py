@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PRODUCTION = Path(__file__).resolve().parents[1] / "voiceover/en-US/opening-test"
+ENGLISH = Path(__file__).resolve().parents[1] / "voiceover/en-US"
 
 
 def dialogue(node):
@@ -61,23 +61,37 @@ def install(src, dest):
 def run():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--game", type=Path, required=True, help="root of the Sites game checkout")
+    p.add_argument("--pack", choices=("opening-test", "episode-02"), default="opening-test",
+                   help="English delivery folder (default: opening-test)")
     p.add_argument("--check", action="store_true", help="validate without installing")
     args = p.parse_args()
     dist = args.game.resolve() / "dist"
-    scene_cues = {line["vo"]: line for line in dialogue(json.loads((dist / "story/opening.json").read_text()))}
-    cues = json.loads((PRODUCTION / "cues.json").read_text())["cues"]
+    production = ENGLISH / args.pack
+    scenes = json.loads((dist / "story/opening.json").read_text(encoding="utf-8"))["scenes"]
+    scene_cues = {}
+    for scene in scenes:
+        for line in dialogue(scene):
+            cue_id = line["vo"]
+            if cue_id in scene_cues:
+                raise ValueError(f"{cue_id}: duplicate ID in the game screenplay")
+            scene_cues[cue_id] = (scene["id"], line)
+    cues = json.loads((production / "cues.json").read_text(encoding="utf-8"))["cues"]
     lookup = {cue["filename"]: cue for cue in cues}
+    if len(lookup) != len(cues) or len({cue["id"] for cue in cues}) != len(cues):
+        raise ValueError("Duplicate filename or cue ID in the recording pack")
     out = dist / "audio/voiceover/en-US"
     catalog_path = out / "catalog.json"
     catalog = json.loads(catalog_path.read_text()) if catalog_path.exists() else {}
     if not isinstance(catalog, dict):
         raise ValueError("Expected an object in the existing recording catalog")
     for cue in cues:
-        line = scene_cues.get(cue["id"], {})
-        if line.get("text") != cue["text"] or line.get("speaker") != cue["performer"]:
+        scene_id, line = scene_cues.get(cue["id"], (None, {}))
+        if scene_id != cue["scene"] or line.get("text") != cue["text"] or line.get("speaker") != cue["performer"]:
             raise ValueError(f"{cue['id']}: recording script differs from the game's current dialogue")
+        if cue["filename"] != f"{cue['id']}-{cue['performer'].lower()}.mp3":
+            raise ValueError(f"{cue['id']}: filename does not match cue ID and performer")
     accepted = []
-    for path in sorted((PRODUCTION / "takes").iterdir()):
+    for path in sorted((production / "takes").iterdir()):
         if path.name == "README.md" or path.name.startswith("."):
             continue
         if path.name not in lookup or not path.is_file():
